@@ -22,7 +22,7 @@ from scipy import sparse
 # - repeated expressive punctuation (!!!, ???, !?)
 # - individual non-whitespace symbols / emojis
 _TOKEN_RE = re.compile(
-    r"<[A-Z]+>|[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*|[!?]{2,}|[^\w\s]",
+    r"<[A-Za-z]+>|[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*|[!?]{2,}|[^\w\s]",
     re.UNICODE,
 )
 

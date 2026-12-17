@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from src.models.base import EmotionModel, compute_class_weights
 
-_WORD_RE = re.compile(r"<[A-Z]+>|[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*|[!?]{2,}|[^\w\s]", re.UNICODE)
+_WORD_RE = re.compile(r"<[A-Za-z]+>|[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*|[!?]{2,}|[^\w\s]", re.UNICODE)
 
 
 class WordVocab:
@@ -298,6 +298,8 @@ class CustomBiLSTMClassifier(EmotionModel):
     def predict_proba(self, texts: list[str], batch_size: int = 128) -> np.ndarray:
         if self.net is None or self.vocab is None:
             raise RuntimeError("CustomBiLSTMClassifier must be fitted or loaded first.")
+        if not texts:
+            return np.zeros((0, self.num_classes), dtype=np.float32)
         ids, lens = self.vocab.encode_batch(texts, self.max_length)
         ds = TensorDataset(torch.tensor(ids, dtype=torch.long), torch.tensor(lens, dtype=torch.long))
         loader = DataLoader(ds, batch_size=batch_size, shuffle=False)

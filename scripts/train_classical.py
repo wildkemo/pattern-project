@@ -94,9 +94,10 @@ def main() -> None:
                         "use_complement": use_comp,
                     }
                     best_nb = cand
-    print(f"  Best NB params={best_nb_params} -> val Macro-F1={best_val_f1:.4f}")
-    nb_train_time = time.perf_counter() - t0 + vec_time
     assert best_nb is not None
+    best_temp = best_nb.calibrate_temperature(X_val, y_val)
+    print(f"  Best NB params={best_nb_params} | calibrated_temp={best_temp:.5f} -> val Macro-F1={best_val_f1:.4f}")
+    nb_train_time = time.perf_counter() - t0 + vec_time
     nb_dir = artifacts_root / best_nb.model_id
     best_nb.save(nb_dir)
     nb_proba = best_nb.predict_proba_matrix(X_test)
@@ -169,6 +170,7 @@ def main() -> None:
         vectorizer=vectorizer,
     )
     svm.fit_matrix(X_train, y_train, X_val, y_val)
+    svm_temp = svm.calibrate_temperature(X_val, y_val)
     svm_train_time = time.perf_counter() - t0 + vec_time
     svm_dir = artifacts_root / svm.model_id
     svm.save(svm_dir)
@@ -185,7 +187,7 @@ def main() -> None:
         train_time_sec=svm_train_time,
         num_parameters=svm.num_parameters(),
         inference_ms_per_sample_cpu=svm_ms,
-        extra={"epochs_run": len(svm.history_)},
+        extra={"epochs_run": len(svm.history_), "temperature": round(svm_temp, 5)},
     )
     print(f"  -> Test Acc={svm_metrics['accuracy']:.4f} | Macro-F1={svm_metrics['macro_f1']:.4f} | CPU={svm_ms:.2f}ms/sample")
 

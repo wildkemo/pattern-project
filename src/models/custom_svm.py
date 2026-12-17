@@ -35,6 +35,7 @@ class CustomLinearSVM(EmotionModel):
         epochs: int = 35,
         patience: int = 5,
         class_weight: str | None = "balanced_sqrt",
+        temperature: float = 0.5,
         seed: int = 42,
         vectorizer: CustomTfidfVectorizer | None = None,
     ) -> None:
@@ -45,6 +46,7 @@ class CustomLinearSVM(EmotionModel):
         self.epochs = int(epochs)
         self.patience = int(patience)
         self.class_weight = class_weight
+        self.temperature = float(temperature)
         self.seed = int(seed)
         self.vectorizer = vectorizer
 
@@ -153,10 +155,26 @@ class CustomLinearSVM(EmotionModel):
             raise RuntimeError("CustomLinearSVM must be fitted first.")
         return (X @ self.W_) + self.b_
 
+    def calibrate_temperature(self, X_val: sparse.csr_matrix, y_val: np.ndarray) -> float:
+        """Fit a scalar softmax temperature on validation NLL (preserves argmax, calibrates confidence)."""
+        from scipy.optimize import minimize_scalar
+
+        margins = self.decision_function_matrix(X_val)
+        y_val = np.asarray(y_val, dtype=np.int64)
+
+        def nll(log_t: float) -> float:
+            t = float(np.exp(log_t))
+            p = np.clip(softmax_np(margins, temperature=t), 1e-12, 1.0)
+            return -float(np.mean(np.log(p[np.arange(len(y_val)), y_val])))
+
+        res = minimize_scalar(nll, bounds=(-4.0, 2.0), method="bounded")
+        self.temperature = float(np.exp(res.x))
+        return self.temperature
+
     def predict_proba_matrix(self, X: sparse.csr_matrix) -> np.ndarray:
-        """Convert SVM decision margins to probability-like scores via softmax."""
+        """Convert SVM decision margins to calibrated probabilities via temperature-scaled softmax."""
         margins = self.decision_function_matrix(X)
-        return softmax_np(margins, temperature=0.5)
+        return softmax_np(margins, temperature=self.temperature)
 
     def predict_proba(self, texts: list[str]) -> np.ndarray:
         if self.vectorizer is None:
@@ -185,6 +203,7 @@ class CustomLinearSVM(EmotionModel):
                 "epochs": self.epochs,
                 "patience": self.patience,
                 "class_weight": self.class_weight,
+                "temperature": self.temperature,
                 "seed": self.seed,
             }
         )
@@ -205,6 +224,7 @@ class CustomLinearSVM(EmotionModel):
             epochs=cfg["epochs"],
             patience=cfg["patience"],
             class_weight=cfg["class_weight"],
+            temperature=cfg.get("temperature", 0.5),
             seed=cfg["seed"],
             vectorizer=vec,
         )
