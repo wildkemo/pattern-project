@@ -52,8 +52,9 @@ class HFTransformerClassifier(EmotionModel):
         warmup_ratio: float = 0.1,
         batch_size: int = 32,
         eval_batch_size: int = 64,
-        epochs: int = 4,
-        class_weight: str | None = None,
+        epochs: int = 5,
+        label_smoothing: float = 0.05,
+        class_weight: str | None = "balanced_pow_0.25",
         device: str | None = None,
     ) -> None:
         self.model_id = model_id
@@ -67,6 +68,7 @@ class HFTransformerClassifier(EmotionModel):
         self.batch_size = int(batch_size)
         self.eval_batch_size = int(eval_batch_size)
         self.epochs = int(epochs)
+        self.label_smoothing = float(label_smoothing)
         self.class_weight = class_weight
         self.device = torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -123,7 +125,10 @@ class HFTransformerClassifier(EmotionModel):
         )
 
         cw = compute_class_weights(y_train, self.num_classes, self.class_weight)
-        criterion = nn.CrossEntropyLoss(weight=torch.tensor(cw, dtype=torch.float32, device=self.device))
+        criterion = nn.CrossEntropyLoss(
+            weight=torch.tensor(cw, dtype=torch.float32, device=self.device),
+            label_smoothing=self.label_smoothing,
+        )
 
         no_decay = ["bias", "LayerNorm.weight"]
         grouped_params = [

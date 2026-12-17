@@ -47,6 +47,8 @@ def train_single_transformer(
         batch_size=t_cfg["batch_size"],
         eval_batch_size=t_cfg["eval_batch_size"],
         epochs=epochs_override or t_cfg["epochs"],
+        label_smoothing=t_cfg.get("label_smoothing", 0.05),
+        class_weight=t_cfg.get("class_weight", "balanced_pow_0.25"),
     )
 
     print(f"\n=== Fine-tuning {m_cfg['display_name']} ({m_cfg['pretrained_name']}) on {clf.device} ===")

@@ -48,6 +48,8 @@ def main() -> None:
         weight_decay=b_cfg["weight_decay"],
         epochs=args.epochs or b_cfg["epochs"],
         patience=b_cfg["patience"],
+        label_smoothing=b_cfg.get("label_smoothing", 0.05),
+        class_weight=b_cfg.get("class_weight", "balanced_pow_0.25"),
     )
 
     print(f"Training Custom Bi-LSTM on device={model.device}...")

@@ -13,7 +13,7 @@ preprocessing:
   replace_urls: true
   replace_reddit_handles: true
   unescape_html: true
-  lowercase_for_classical: false
+  lowercase_for_classical: true
   keep_single_label_only: true
 
 labels:
@@ -47,7 +47,7 @@ labels:
   - neutral
 
 vectorizer:
-  max_features: 30000
+  max_features: 50000
   min_df: 2
   ngram_range: [1, 2]
   sublinear_tf: true
@@ -56,45 +56,52 @@ classical_models:
   naive_bayes:
     display_name: "Multinomial Naive Bayes (Custom)"
     alphas: [0.1, 0.25, 0.5, 1.0]
+    prior_powers: [0.0, 0.25, 0.5, 1.0]
+    use_complement_options: [false, true]
   logistic_regression:
     display_name: "Softmax Logistic Regression (Custom)"
-    lr: 0.05
-    weight_decay: 0.0001
+    lr: 0.02
+    weight_decay: 0.00001
     batch_size: 256
-    epochs: 35
-    patience: 5
+    epochs: 40
+    patience: 6
+    label_smoothing: 0.0
     class_weight: "balanced_sqrt"
   linear_svm:
     display_name: "Linear SVM (Custom)"
-    lr: 0.05
-    reg_lambda: 0.0001
+    lr: 0.01
+    reg_lambda: 0.00005
     batch_size: 256
-    epochs: 35
-    patience: 5
-    class_weight: "balanced_sqrt"
+    epochs: 40
+    patience: 6
+    class_weight: "balanced_pow_0.25"
 
 bilstm:
   display_name: "Bidirectional LSTM + Attention (Custom)"
   min_freq: 2
   max_vocab_size: 25000
   max_length: 96
-  embedding_dim: 128
-  hidden_dim: 128
+  embedding_dim: 200
+  hidden_dim: 160
   num_layers: 2
   dropout: 0.35
   batch_size: 64
   lr: 0.001
   weight_decay: 0.0001
-  epochs: 15
-  patience: 4
+  epochs: 22
+  patience: 5
+  label_smoothing: 0.05
+  class_weight: "balanced_pow_0.25"
 
 transformers:
   max_length: 128
   batch_size: 32
   eval_batch_size: 64
-  epochs: 4
+  epochs: 5
   weight_decay: 0.01
   warmup_ratio: 0.1
+  label_smoothing: 0.05
+  class_weight: "balanced_pow_0.25"
   models:
     bert:
       display_name: "BERT-base"

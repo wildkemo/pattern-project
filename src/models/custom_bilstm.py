@@ -90,18 +90,20 @@ class WordVocab:
 
 
 class BiLSTMAttentionNet(nn.Module):
-    """2-layer Bidirectional LSTM with masked additive attention pooling."""
+    """2-layer Bidirectional LSTM with masked additive attention (+ optional max) pooling."""
 
     def __init__(
         self,
         vocab_size: int,
         num_classes: int = 28,
-        embedding_dim: int = 128,
-        hidden_dim: int = 128,
+        embedding_dim: int = 200,
+        hidden_dim: int = 160,
         num_layers: int = 2,
         dropout: float = 0.35,
+        pooling: str = "attn_max",
     ) -> None:
         super().__init__()
+        self.pooling = pooling
         self.embedding = nn.Embedding(vocab_size, embedding_dim, padding_idx=WordVocab.PAD_ID)
         self.emb_dropout = nn.Dropout(dropout)
         self.lstm = nn.LSTM(
@@ -114,9 +116,10 @@ class BiLSTMAttentionNet(nn.Module):
         )
         self.attn_proj = nn.Linear(hidden_dim * 2, hidden_dim)
         self.attn_vec = nn.Linear(hidden_dim, 1, bias=False)
+        head_in = hidden_dim * 4 if pooling == "attn_max" else hidden_dim * 2
         self.classifier = nn.Sequential(
             nn.Dropout(dropout),
-            nn.Linear(hidden_dim * 2, hidden_dim),
+            nn.Linear(head_in, hidden_dim),
             nn.ReLU(),
             nn.Dropout(dropout * 0.5),
             nn.Linear(hidden_dim, num_classes),
@@ -137,8 +140,15 @@ class BiLSTMAttentionNet(nn.Module):
         attn_scores = self.attn_vec(torch.tanh(self.attn_proj(seq_out))).squeeze(-1)  # (B, T)
         attn_scores = attn_scores.masked_fill(~mask, -1e9)
         attn_weights = torch.softmax(attn_scores, dim=1).unsqueeze(-1)  # (B, T, 1)
-        context = torch.sum(seq_out * attn_weights, dim=1)  # (B, 2H)
-        return self.classifier(context)
+        attn_context = torch.sum(seq_out * attn_weights, dim=1)  # (B, 2H)
+
+        if self.pooling == "attn_max":
+            masked_seq = seq_out.masked_fill(~mask.unsqueeze(-1), -1e9)
+            max_context = masked_seq.max(dim=1).values  # (B, 2H)
+            feat = torch.cat([attn_context, max_context], dim=1)
+        else:
+            feat = attn_context
+        return self.classifier(feat)
 
 
 class CustomBiLSTMClassifier(EmotionModel):
@@ -154,16 +164,18 @@ class CustomBiLSTMClassifier(EmotionModel):
         min_freq: int = 2,
         max_vocab_size: int = 25000,
         max_length: int = 96,
-        embedding_dim: int = 128,
-        hidden_dim: int = 128,
+        embedding_dim: int = 200,
+        hidden_dim: int = 160,
         num_layers: int = 2,
         dropout: float = 0.35,
         batch_size: int = 64,
         lr: float = 1e-3,
         weight_decay: float = 1e-4,
-        epochs: int = 15,
-        patience: int = 4,
-        class_weight: str | None = "balanced_sqrt",
+        epochs: int = 22,
+        patience: int = 5,
+        label_smoothing: float = 0.05,
+        class_weight: str | None = "balanced_pow_0.25",
+        pooling: str = "attn_max",
         device: str | None = None,
     ) -> None:
         self.num_classes = int(num_classes)
@@ -179,7 +191,9 @@ class CustomBiLSTMClassifier(EmotionModel):
         self.weight_decay = float(weight_decay)
         self.epochs = int(epochs)
         self.patience = int(patience)
+        self.label_smoothing = float(label_smoothing)
         self.class_weight = class_weight
+        self.pooling = pooling
         self.device = torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
@@ -219,10 +233,14 @@ class CustomBiLSTMClassifier(EmotionModel):
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
             dropout=self.dropout,
+            pooling=self.pooling,
         ).to(self.device)
 
         cw = compute_class_weights(y_train, self.num_classes, self.class_weight)
-        criterion = nn.CrossEntropyLoss(weight=torch.tensor(cw, dtype=torch.float32, device=self.device))
+        criterion = nn.CrossEntropyLoss(
+            weight=torch.tensor(cw, dtype=torch.float32, device=self.device),
+            label_smoothing=self.label_smoothing,
+        )
         optimizer = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=self.weight_decay)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=0.5, patience=1)
 
@@ -316,6 +334,7 @@ class CustomBiLSTMClassifier(EmotionModel):
                 "hidden_dim": self.hidden_dim,
                 "num_layers": self.num_layers,
                 "dropout": self.dropout,
+                "pooling": self.pooling,
             }
         )
         with (d / "config.json").open("w", encoding="utf-8") as f:
@@ -326,6 +345,7 @@ class CustomBiLSTMClassifier(EmotionModel):
         d = Path(artifact_dir)
         with (d / "config.json").open("r", encoding="utf-8") as f:
             cfg = json.load(f)
+        pooling = cfg.get("pooling", "attn")
         model = cls(
             num_classes=cfg["num_classes"],
             min_freq=cfg["min_freq"],
@@ -335,6 +355,7 @@ class CustomBiLSTMClassifier(EmotionModel):
             hidden_dim=cfg["hidden_dim"],
             num_layers=cfg["num_layers"],
             dropout=cfg["dropout"],
+            pooling=pooling,
             device=device,
         )
         model.vocab = WordVocab.load(d / "vocab.json")
@@ -345,6 +366,7 @@ class CustomBiLSTMClassifier(EmotionModel):
             hidden_dim=model.hidden_dim,
             num_layers=model.num_layers,
             dropout=model.dropout,
+            pooling=pooling,
         ).to(model.device)
         state = torch.load(d / "model.pt", map_location=model.device, weights_only=True)
         model.net.load_state_dict(state)

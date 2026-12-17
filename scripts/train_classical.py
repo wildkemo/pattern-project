@@ -66,23 +66,35 @@ def main() -> None:
     vec_time = time.perf_counter() - t_vec
     print(f"  TF-IDF matrix shape: train={X_train.shape}, val={X_val.shape}, test={X_test.shape} ({vec_time:.2f}s)")
 
-    # 1. Custom Multinomial Naive Bayes (tune alpha on val Macro-F1)
-    print("\n[1/3] Training Custom Multinomial Naive Bayes...")
+    # 1. Custom Multinomial / Complement Naive Bayes (tune alpha, prior_power, complement on val Macro-F1)
+    print("\n[1/3] Training Custom Naive Bayes...")
     nb_cfg = cfg["classical_models"]["naive_bayes"]
     t0 = time.perf_counter()
     best_nb = None
-    best_alpha = None
+    best_nb_params = {}
     best_val_f1 = -1.0
-    for alpha in nb_cfg["alphas"]:
-        cand = CustomMultinomialNB(alpha=alpha, num_classes=num_classes, vectorizer=vectorizer)
-        cand.fit_matrix(X_train, y_train)
-        val_preds = np.argmax(cand.predict_proba_matrix(X_val), axis=1)
-        vf1 = float(f1_score(y_val, val_preds, average="macro", zero_division=0))
-        print(f"  alpha={alpha}: val Macro-F1={vf1:.4f}")
-        if vf1 > best_val_f1:
-            best_val_f1 = vf1
-            best_alpha = alpha
-            best_nb = cand
+    for use_comp in nb_cfg.get("use_complement_options", [False, True]):
+        for alpha in nb_cfg["alphas"]:
+            for prior_power in nb_cfg.get("prior_powers", [1.0]):
+                cand = CustomMultinomialNB(
+                    alpha=alpha,
+                    num_classes=num_classes,
+                    prior_power=prior_power,
+                    use_complement=use_comp,
+                    vectorizer=vectorizer,
+                )
+                cand.fit_matrix(X_train, y_train)
+                val_preds = np.argmax(cand.predict_proba_matrix(X_val), axis=1)
+                vf1 = float(f1_score(y_val, val_preds, average="macro", zero_division=0))
+                if vf1 > best_val_f1:
+                    best_val_f1 = vf1
+                    best_nb_params = {
+                        "alpha": alpha,
+                        "prior_power": prior_power,
+                        "use_complement": use_comp,
+                    }
+                    best_nb = cand
+    print(f"  Best NB params={best_nb_params} -> val Macro-F1={best_val_f1:.4f}")
     nb_train_time = time.perf_counter() - t0 + vec_time
     assert best_nb is not None
     nb_dir = artifacts_root / best_nb.model_id
@@ -100,7 +112,7 @@ def main() -> None:
         train_time_sec=nb_train_time,
         num_parameters=best_nb.num_parameters(),
         inference_ms_per_sample_cpu=nb_ms,
-        extra={"best_alpha": best_alpha, "val_macro_f1": round(best_val_f1, 4)},
+        extra={**best_nb_params, "val_macro_f1": round(best_val_f1, 4)},
     )
     print(f"  -> Test Acc={nb_metrics['accuracy']:.4f} | Macro-F1={nb_metrics['macro_f1']:.4f} | CPU={nb_ms:.2f}ms/sample")
 
@@ -115,6 +127,7 @@ def main() -> None:
         batch_size=lr_cfg["batch_size"],
         epochs=lr_cfg["epochs"],
         patience=lr_cfg["patience"],
+        label_smoothing=lr_cfg.get("label_smoothing", 0.0),
         class_weight=lr_cfg["class_weight"],
         seed=seed,
         vectorizer=vectorizer,

@@ -28,12 +28,13 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
     def __init__(
         self,
         num_classes: int = 28,
-        lr: float = 0.05,
-        weight_decay: float = 1e-4,
+        lr: float = 0.01,
+        weight_decay: float = 5e-5,
         batch_size: int = 256,
-        epochs: int = 35,
-        patience: int = 5,
-        class_weight: str | None = "balanced_sqrt",
+        epochs: int = 40,
+        patience: int = 6,
+        label_smoothing: float = 0.0,
+        class_weight: str | None = "balanced_pow_0.25",
         seed: int = 42,
         vectorizer: CustomTfidfVectorizer | None = None,
     ) -> None:
@@ -43,6 +44,7 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
         self.batch_size = int(batch_size)
         self.epochs = int(epochs)
         self.patience = int(patience)
+        self.label_smoothing = float(label_smoothing)
         self.class_weight = class_weight
         self.seed = int(seed)
         self.vectorizer = vectorizer
@@ -88,6 +90,9 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
             rng.shuffle(indices)
             epoch_loss = 0.0
             n_batches = 0
+            # Smooth cosine learning-rate decay
+            cos_factor = 0.5 * (1.0 + np.cos(np.pi * (epoch - 1) / max(self.epochs, 1)))
+            epoch_lr = self.lr * (0.05 + 0.95 * cos_factor)
 
             for start in range(0, n_samples, self.batch_size):
                 batch_idx = indices[start : start + self.batch_size]
@@ -99,16 +104,21 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
                 logits = (Xb @ W) + b  # (B, C)
                 probs = softmax_np(logits)
 
-                # Weighted cross-entropy loss
-                p_true = np.clip(probs[np.arange(len(yb)), yb], 1e-12, 1.0)
-                loss = float(-np.sum(wb * np.log(p_true)) / w_sum)
+                # Label-smoothed target distribution
+                if self.label_smoothing > 0.0:
+                    targets = np.full_like(probs, self.label_smoothing / self.num_classes)
+                    targets[np.arange(len(yb)), yb] += 1.0 - self.label_smoothing
+                    loss = float(-np.sum(wb[:, None] * targets * np.log(np.clip(probs, 1e-12, 1.0))) / w_sum)
+                    d_logits = (probs - targets) * (wb / w_sum)[:, None]
+                else:
+                    p_true = np.clip(probs[np.arange(len(yb)), yb], 1e-12, 1.0)
+                    loss = float(-np.sum(wb * np.log(p_true)) / w_sum)
+                    d_logits = probs
+                    d_logits[np.arange(len(yb)), yb] -= 1.0
+                    d_logits *= (wb / w_sum)[:, None]
+
                 epoch_loss += loss
                 n_batches += 1
-
-                # Gradient w.r.t. logits: (B, C)
-                d_logits = probs
-                d_logits[np.arange(len(yb)), yb] -= 1.0
-                d_logits *= (wb / w_sum)[:, None]
 
                 # Sparse matrix transpose multiply -> dense gradient (V, C)
                 grad_W = np.asarray(Xb.T @ d_logits, dtype=np.float32) + self.weight_decay * W
@@ -121,7 +131,7 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
                 m_b = beta1 * m_b + (1.0 - beta1) * grad_b
                 v_b = beta2 * v_b + (1.0 - beta2) * (grad_b * grad_b)
 
-                lr_t = self.lr * (np.sqrt(1.0 - beta2**step) / (1.0 - beta1**step))
+                lr_t = epoch_lr * (np.sqrt(1.0 - beta2**step) / (1.0 - beta1**step))
                 W -= lr_t * m_W / (np.sqrt(v_W) + eps)
                 b -= lr_t * m_b / (np.sqrt(v_b) + eps)
 
@@ -182,6 +192,7 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
                 "batch_size": self.batch_size,
                 "epochs": self.epochs,
                 "patience": self.patience,
+                "label_smoothing": self.label_smoothing,
                 "class_weight": self.class_weight,
                 "seed": self.seed,
             }
@@ -202,6 +213,7 @@ class CustomSoftmaxLogisticRegression(EmotionModel):
             batch_size=cfg["batch_size"],
             epochs=cfg["epochs"],
             patience=cfg["patience"],
+            label_smoothing=cfg.get("label_smoothing", 0.0),
             class_weight=cfg["class_weight"],
             seed=cfg["seed"],
             vectorizer=vec,

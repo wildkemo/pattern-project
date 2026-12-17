@@ -41,6 +41,8 @@ def compute_class_weights(
         weights = raw
     elif mode == "balanced_sqrt":
         weights = np.sqrt(raw)
+    elif mode == "balanced_pow_0.25":
+        weights = np.power(raw, 0.25)
     else:
         raise ValueError(f"Unknown class_weight mode: {mode}")
 

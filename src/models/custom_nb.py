@@ -1,4 +1,4 @@
-"""From-scratch Multinomial Naive Bayes classifier using NumPy & SciPy sparse ops."""
+"""From-scratch Multinomial & Complement Naive Bayes classifier using NumPy & SciPy."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ from src.models.base import EmotionModel, softmax_np
 
 
 class CustomMultinomialNB(EmotionModel):
-    """Multinomial Naive Bayes with Laplace/Lidstone smoothing implemented from scratch.
+    """Multinomial / Complement Naive Bayes with Laplace smoothing implemented from scratch.
 
-    Computes:
-      log P(c)         = log(count(c) / N)
-      log P(w_j | c)   = log((sum_{i in c} x_{i,j} + alpha) / (sum_k sum_{i in c} x_{i,k} + alpha * V))
-      score(x, c)      = log P(c) + sum_j x_j * log P(w_j | c)
+    Standard Multinomial NB (use_complement=False):
+      log P(w_j | c) = log((N_{c,j} + alpha) / (N_c + alpha * V))
+      score(x, c)    = prior_power * log P(c) + sum_j x_j * log P(w_j | c)
+
+    Complement NB (use_complement=True, Rennie et al., 2003 — designed for imbalanced text):
+      theta_{c,j}    = (N_{~c,j} + alpha) / (N_{~c} + alpha * V)
+      w_{c,j}        = -log(theta_{c,j})  (L1-normalized per class)
+      score(x, c)    = prior_power * log P(c) + sum_j x_j * w_{c,j}
     """
 
     model_id = "naive_bayes"
@@ -29,20 +33,23 @@ class CustomMultinomialNB(EmotionModel):
         self,
         alpha: float = 0.5,
         num_classes: int = 28,
+        prior_power: float = 1.0,
+        use_complement: bool = False,
         vectorizer: CustomTfidfVectorizer | None = None,
     ) -> None:
         self.alpha = float(alpha)
         self.num_classes = int(num_classes)
+        self.prior_power = float(prior_power)
+        self.use_complement = bool(use_complement)
         self.vectorizer = vectorizer
         self.class_log_prior_: np.ndarray | None = None  # (C,)
         self.feature_log_prob_: np.ndarray | None = None  # (C, V)
 
     def fit_matrix(self, X: sparse.csr_matrix, y: np.ndarray) -> "CustomMultinomialNB":
         """Fit Naive Bayes parameters directly on a sparse feature matrix X."""
-        n_samples, n_features = X.shape
+        n_samples, _ = X.shape
         y = np.asarray(y, dtype=np.int64)
 
-        # Build (C, N) one-hot indicator sparse matrix for fast vectorized class sums
         rows = y
         cols = np.arange(n_samples)
         one_hot = sparse.csr_matrix(
@@ -50,24 +57,39 @@ class CustomMultinomialNB(EmotionModel):
             shape=(self.num_classes, n_samples),
         )
 
-        # Class counts and log priors
         class_counts = np.bincount(y, minlength=self.num_classes).astype(np.float64)
         self.class_log_prior_ = np.log(
             (class_counts + 1e-12) / float(n_samples)
         ).astype(np.float32)
 
-        # Feature totals per class: (C, V)
-        feature_counts = (one_hot @ X).toarray().astype(np.float64)
-        smoothed_fc = feature_counts + self.alpha
-        smoothed_totals = smoothed_fc.sum(axis=1, keepdims=True)
-        self.feature_log_prob_ = np.log(smoothed_fc / smoothed_totals).astype(np.float32)
+        feature_counts = (one_hot @ X).toarray().astype(np.float64)  # (C, V)
+
+        if self.use_complement:
+            # Complement counts: all documents NOT in class c
+            total_fc = feature_counts.sum(axis=0, keepdims=True)
+            comp_fc = total_fc - feature_counts
+            smoothed_comp = comp_fc + self.alpha
+            smoothed_totals = smoothed_comp.sum(axis=1, keepdims=True)
+            # Negative log probability of complement, L1-normalized per class
+            weights = -np.log(smoothed_comp / smoothed_totals)
+            weights = weights / np.maximum(np.abs(weights).sum(axis=1, keepdims=True), 1e-12)
+            # Scale back to comparable logit magnitude for calibrated softmax
+            self.feature_log_prob_ = (weights * float(weights.shape[1])).astype(np.float32)
+        else:
+            smoothed_fc = feature_counts + self.alpha
+            smoothed_totals = smoothed_fc.sum(axis=1, keepdims=True)
+            self.feature_log_prob_ = np.log(smoothed_fc / smoothed_totals).astype(np.float32)
+
         return self
 
     def predict_log_proba_matrix(self, X: sparse.csr_matrix) -> np.ndarray:
-        """Compute unnormalized log-posterior scores (N, C) for sparse matrix X."""
+        """Compute class scores (N, C) for sparse matrix X."""
         if self.class_log_prior_ is None or self.feature_log_prob_ is None:
             raise RuntimeError("CustomMultinomialNB must be fitted before prediction.")
-        return (X @ self.feature_log_prob_.T) + self.class_log_prior_
+        scores = X @ self.feature_log_prob_.T
+        if self.prior_power != 0.0:
+            scores = scores + (self.prior_power * self.class_log_prior_)
+        return scores
 
     def predict_proba_matrix(self, X: sparse.csr_matrix) -> np.ndarray:
         """Compute normalized posterior class probabilities (N, C) for sparse matrix X."""
@@ -96,7 +118,14 @@ class CustomMultinomialNB(EmotionModel):
         if self.vectorizer is not None:
             self.vectorizer.save(d / "vectorizer")
         cfg = self.get_config()
-        cfg.update({"alpha": self.alpha, "num_classes": self.num_classes})
+        cfg.update(
+            {
+                "alpha": self.alpha,
+                "num_classes": self.num_classes,
+                "prior_power": self.prior_power,
+                "use_complement": self.use_complement,
+            }
+        )
         with (d / "config.json").open("w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
 
@@ -109,6 +138,8 @@ class CustomMultinomialNB(EmotionModel):
         model = cls(
             alpha=cfg["alpha"],
             num_classes=cfg["num_classes"],
+            prior_power=cfg.get("prior_power", 1.0),
+            use_complement=cfg.get("use_complement", False),
             vectorizer=vec,
         )
         weights = np.load(d / "weights.npz")

@@ -87,6 +87,8 @@ class CustomLinearSVM(EmotionModel):
             rng.shuffle(indices)
             epoch_loss = 0.0
             n_batches = 0
+            cos_factor = 0.5 * (1.0 + np.cos(np.pi * (epoch - 1) / max(self.epochs, 1)))
+            epoch_lr = self.lr * (0.05 + 0.95 * cos_factor)
 
             for start in range(0, n_samples, self.batch_size):
                 batch_idx = indices[start : start + self.batch_size]
@@ -117,7 +119,7 @@ class CustomLinearSVM(EmotionModel):
                 m_b = beta1 * m_b + (1.0 - beta1) * grad_b
                 v_b = beta2 * v_b + (1.0 - beta2) * (grad_b * grad_b)
 
-                lr_t = self.lr * (np.sqrt(1.0 - beta2**step) / (1.0 - beta1**step))
+                lr_t = epoch_lr * (np.sqrt(1.0 - beta2**step) / (1.0 - beta1**step))
                 W -= lr_t * m_W / (np.sqrt(v_W) + eps)
                 b -= lr_t * m_b / (np.sqrt(v_b) + eps)
 
