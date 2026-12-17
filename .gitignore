@@ -10,6 +10,7 @@ __pycache__/
 data/processed/*.parquet
 
 # Heavy model weights (keep metrics.json, config.json, and reports tracked)
+artifacts/*
 artifacts/**/*.pt
 artifacts/**/*.bin
 artifacts/**/*.safetensors
