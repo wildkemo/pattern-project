@@ -1,0 +1,114 @@
+project:
+  name: "Text Emotion Classification"
+  seed: 42
+  dataset_name: "google-research-datasets/go_emotions"
+  dataset_config: "simplified"
+
+paths:
+  processed_data_dir: "data/processed"
+  artifacts_dir: "artifacts"
+  reports_dir: "reports"
+
+preprocessing:
+  replace_urls: true
+  replace_reddit_handles: true
+  unescape_html: true
+  lowercase_for_classical: false
+  keep_single_label_only: true
+
+labels:
+  - admiration
+  - amusement
+  - anger
+  - annoyance
+  - approval
+  - caring
+  - confusion
+  - curiosity
+  - desire
+  - disappointment
+  - disapproval
+  - disgust
+  - embarrassment
+  - excitement
+  - fear
+  - gratitude
+  - grief
+  - joy
+  - love
+  - nervousness
+  - optimism
+  - pride
+  - realization
+  - relief
+  - remorse
+  - sadness
+  - surprise
+  - neutral
+
+vectorizer:
+  max_features: 30000
+  min_df: 2
+  ngram_range: [1, 2]
+  sublinear_tf: true
+
+classical_models:
+  naive_bayes:
+    display_name: "Multinomial Naive Bayes (Custom)"
+    alphas: [0.1, 0.25, 0.5, 1.0]
+  logistic_regression:
+    display_name: "Softmax Logistic Regression (Custom)"
+    lr: 0.05
+    weight_decay: 0.0001
+    batch_size: 256
+    epochs: 35
+    patience: 5
+    class_weight: "balanced_sqrt"
+  linear_svm:
+    display_name: "Linear SVM (Custom)"
+    lr: 0.05
+    reg_lambda: 0.0001
+    batch_size: 256
+    epochs: 35
+    patience: 5
+    class_weight: "balanced_sqrt"
+
+bilstm:
+  display_name: "Bidirectional LSTM + Attention (Custom)"
+  min_freq: 2
+  max_vocab_size: 25000
+  max_length: 96
+  embedding_dim: 128
+  hidden_dim: 128
+  num_layers: 2
+  dropout: 0.35
+  batch_size: 64
+  lr: 0.001
+  weight_decay: 0.0001
+  epochs: 15
+  patience: 4
+
+transformers:
+  max_length: 128
+  batch_size: 32
+  eval_batch_size: 64
+  epochs: 4
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  models:
+    bert:
+      display_name: "BERT-base"
+      pretrained_name: "bert-base-uncased"
+      lr: 0.00002
+    roberta:
+      display_name: "RoBERTa-base"
+      pretrained_name: "roberta-base"
+      lr: 0.00002
+    distilbert:
+      display_name: "DistilBERT-base"
+      pretrained_name: "distilbert-base-uncased"
+      lr: 0.00003
+    albert:
+      display_name: "ALBERT-base-v2"
+      pretrained_name: "albert-base-v2"
+      lr: 0.00003

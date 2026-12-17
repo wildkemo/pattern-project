@@ -1,0 +1,8 @@
+{
+  "model_id": "naive_bayes",
+  "display_name": "Multinomial Naive Bayes (Custom)",
+  "track": "custom",
+  "num_parameters": 840028,
+  "alpha": 0.1,
+  "num_classes": 28
+}
