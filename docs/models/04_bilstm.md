@@ -1,40 +1,46 @@
-# Bidirectional LSTM + Attention (Custom)
+# Bidirectional LSTM + Attention
 
-**Model ID:** `bilstm` · **Track:** From scratch (PyTorch, random init) · **Parameters:** `3,723,108` · **Source:** [custom_bilstm.py](../../src/models/custom_bilstm.py), [train_bilstm.py](../../scripts/train_bilstm.py)
+**Model ID:** `bilstm` · **Track:** From scratch (no pretrained weights) · **Parameters:** `3,723,108`
 
 ## 1. Design Choices & Why
 
 | Choice | Why |
 | --- | --- |
-| Single-label GoEmotions (`simplified`, 28 classes) | Keeps the task a clean 28-way classification problem across all 8 models (36,308 train / 4,548 val / 4,590 test after dropping multi-label rows). |
-| Light text normalization (clean HTML/control chars, map URLs and Reddit handles to `<URL>`/`<USER>`/`<SUBREDDIT>`, keep punctuation & emojis) | Cleans platform noise while keeping emotional signals like `!!!`, `???`, and emojis. |
-| Train-only word vocabulary (`min_freq=2`, cap `25,000`, actual **`12,421`** tokens, lowercased) + `max_length=96` | Avoids data leakage and removes one-off typos via `<UNK>`. Length 96 covers nearly every comment (val/test have 0 truncations; train truncates only 2 rows). |
-| 2-layer Bidirectional LSTM (200-dim embeddings, 160 hidden units/direction) | Reads comments in order both forward and backward, capturing negation and phrasing that bag-of-words models miss — while staying small enough to train from scratch without pretraining. |
-| Sequence packing + masked pooling | Skips `<PAD>` tokens so empty padding doesn't pollute hidden states or attention scores. |
-| Combined attention + max pooling (`attn_max`) | Attention focuses on the most emotionally relevant words as a weighted summary, while max pooling catches sharp keyword triggers anywhere in the sentence. |
-| Dropout (`0.35` / `0.175`) + weight decay (`1e-4`) + gradient clipping (`1.0`) | Controls overfitting on a randomly initialized network and prevents exploding RNN gradients. |
-| `balanced_pow_0.25` class weights + label smoothing (`0.05`) | Lifts rare emotions (`4.26×` weight ratio between `grief` and `neutral`) without overreacting to noisy Reddit labels. |
-| `AdamW` + `ReduceLROnPlateau` + early stopping on val Macro-F1 | Automatically shrinks learning rate when progress stalls and restores the best validation checkpoint. |
+| Single-label GoEmotions (`simplified`, 28 classes) | Keeps the task a clean 28-way classification problem across all 8 models (36,308 train / 4,548 val / 4,590 test). |
+| Light text cleanup (keep punctuation, emojis, map URLs/handles to placeholders) | Removes Reddit noise while preserving emotional signals like `!!!`, `???`, and emojis. |
+| Train-only word vocabulary (`min_freq=2`, actual `12,421` tokens, `max_length=96`) | Drops one-off typos while avoiding data leakage; 96 tokens covers almost every comment without truncation (0 val/test rows cut, only 2 train rows). |
+| 2-layer Bidirectional LSTM (200-dim embeddings, 160 hidden/direction) | Reads text sequentially in both directions to capture word order, negation, and phrasing — while staying small enough to learn directly from 36K comments without pretraining. |
+| Masked attention + max pooling (`attn_max`) | Attention learns to focus on emotionally decisive words while max pooling catches strong single-word triggers anywhere in the comment, ignoring empty padding. |
+| Dropout (`0.35` / `0.175`) + weight decay (`1e-4`) + gradient clipping | Prevents overfitting in a network trained from scratch and stops exploding gradients across long sequences. |
+| Mild class weighting (`balanced_pow_0.25`) + label smoothing (`0.05`) | Lifts rare emotions (`4.26×` ratio) and prevents overconfident predictions on ambiguous or noisy Reddit labels. |
+| Plateau-based LR decay + early stopping on val Macro-F1 | Automatically slows learning when progress stalls and restores the best validation checkpoint. |
 
-## 2. How It Operates
+## 2. How This Type of Model Learns
 
-1. Each comment is lightly cleaned, lowercased, split into tokens (keeping `<URL>`/`<USER>`/`<SUBREDDIT>`, contractions, repeated `!`/`?`, and emojis), mapped to IDs in the 12,421-token vocabulary, and padded/trimmed to 96 tokens.
-2. Each token becomes a learned 200-number embedding (2.48M of the 3.72M parameters).
-3. Two stacked bidirectional LSTM layers process the real (non-pad) tokens left-to-right and right-to-left, producing a 320-number context vector per token.
-4. Two pooling branches summarize the whole comment while ignoring padding:
-   - **Attention pooling** (320 values): weighted average focusing on emotionally important tokens.
-   - **Max pooling** (320 values): strongest signal per feature across the comment.
-5. The concatenated 640-value summary passes through dropout, a `640 -> 160` ReLU layer, lighter dropout, and a `160 -> 28` output layer. Softmax turns the 28 scores into probabilities, and the top emotion wins.
+A Bidirectional LSTM is a **sequential neural representation learner**. Instead of treating a comment as an unordered bag of words, it learns **both** what words mean (embeddings) **and** how meaning builds step by step across a sentence — purely from the labeled emotion data, starting from random numbers.
 
-## 3. Training Procedure
+- **Memory gates:** As it reads one token at a time, internal gates decide what context to remember, what to forget, and what to pass forward. Running a second pass **backward** gives every token access to both earlier and later words.
+- **Learning what to pay attention to:** During backpropagation, the error from the emotion label flows backward through the attention layer and across time steps. Tokens that consistently signal an emotion gain stronger embeddings and higher attention weight, while filler words fade into the background.
+- Because it starts with no prior knowledge of English, it can only learn words and patterns seen in the 36,308 training comments — which puts it ahead of classical models but behind pretrained Transformers.
 
-- **Data:** Vocabulary fit and weights initialized randomly on the 36,308 training comments (`seed = 42`).
+## 3. How It Operates
+
+1. The lightly cleaned comment is lowercased, split into tokens (keeping placeholders, contractions, repeated `!`/`?`, and emojis), mapped to the 12,421-word vocabulary, and padded/trimmed to 96 tokens.
+2. Each token becomes a learned 200-number meaning vector.
+3. Two stacked bidirectional LSTM layers read the sequence forward and backward (ignoring padding), producing a context-aware vector for every real token.
+4. Two summaries are built and joined:
+   - **Attention summary:** a weighted average focused on the most emotionally relevant tokens.
+   - **Max-pooled summary:** the strongest signal per feature anywhere in the comment.
+5. A small two-layer classifier maps the combined summary to 28 emotion scores, softmax turns them into probabilities, and the highest emotion wins.
+
+## 4. Training Procedure
+
+- **Data:** Vocabulary built and all weights initialized randomly on the 36,308 training comments.
 - **Objective:** `balanced_pow_0.25`-weighted cross-entropy with `0.05` label smoothing.
-- **Optimizer & schedule:** `AdamW` (`lr = 0.001`, `weight_decay = 0.0001`), `batch_size = 64` (train, shuffled) / `128` (val), gradient norm clipped at `1.0`. `ReduceLROnPlateau` halves the LR whenever validation Macro-F1 fails to improve for `1` epoch.
-- **Stopping & selection:** Stopped early on validation Macro-F1 (`patience = 5`, min delta `0.0001`), restoring the best weights. Ran **`21` of `22`** max epochs.
-- **Runtime:** **`232.87 s`** (~3.9 min) on **`GPU (NVIDIA L4)`**.
+- **Optimization:** `AdamW` (`lr = 0.001`, `weight_decay = 0.0001`), batch size `64`, gradients clipped to avoid instability. Learning rate is halved whenever validation Macro-F1 stalls for `1` epoch.
+- **Stopping & runtime:** Evaluated validation Macro-F1 on 4,548 val rows each epoch; stopped early after `5` epochs without improvement (ran **`21` of `22`** max epochs) and restored the best weights. Total time: **`232.87 s`** (~3.9 min) on GPU.
 
-## 4. Evaluation Results
+## 5. Evaluation Results
 
 Tested on the 4,590 single-label test comments (`artifacts/bilstm/metrics.json`):
 

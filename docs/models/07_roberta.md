@@ -1,42 +1,50 @@
 # RoBERTa-base (`roberta-base`)
 
-**Model ID:** `roberta` · **Track:** Pretrained Transformer · **Parameters:** `124,667,164` (largest model) · **Source:** [hf_transformer.py](../../src/models/hf_transformer.py), [train_transformer.py](../../scripts/train_transformer.py)
+**Model ID:** `roberta` · **Track:** Pretrained Transformer · **Parameters:** `124,667,164` (largest model)
 
 ## 1. Design Choices & Why
 
 | Choice | Why |
 | --- | --- |
-| Single-label GoEmotions (`simplified`, 28 classes) | Keeps the task a clean 28-way classification problem across all 8 models (36,308 train / 4,548 val / 4,590 test after dropping multi-label rows). |
-| Light text normalization (clean HTML/control chars, map URLs and Reddit handles to `<URL>`/`<USER>`/`<SUBREDDIT>`, keep punctuation & emojis) | Strips Reddit noise while keeping emotional signals like `!!!`, `???`, capitalization, and emojis. |
-| Pretrained `roberta-base` (12 layers, 768 hidden, 12 heads, single segment type) | Same size class as BERT-base, but pretrained more heavily (more data, dynamic masking, no NSP task), giving stronger nuanced language understanding. |
-| **Cased** Byte-Level BPE tokenizer (`50,265` tokens, `max_length = 128`) | The **only cased model** in the project — preserves ALL-CAPS emphasis and handles emojis/punctuation cleanly at the byte level instead of turning them into `<UNK>`. |
-| `balanced_pow_0.25` class weights + label smoothing (`0.05`) | Gently boosts rare emotions (`4.26×` weight ratio between `grief` and `neutral`) and reduces overconfidence on noisy labels. |
-| Low learning rate (`2e-5`) + `AdamW` + `10%` linear warmup/decay | Updates pretrained weights carefully; weight decay (`0.01`) skips `bias` and `LayerNorm.weight`. |
-| Mixed precision (CUDA AMP) + gradient clipping (`1.0`) | Cuts GPU memory and speeds up fine-tuning while keeping updates stable. |
-| Best-epoch selection by validation Macro-F1 (over 5 epochs) | Keeps the checkpoint with the strongest balance across all 28 emotions. |
+| Single-label GoEmotions (`simplified`, 28 classes) | Keeps the task a clean 28-way classification problem across all 8 models (36,308 train / 4,548 val / 4,590 test). |
+| Light text cleanup (keep punctuation, emojis, capitalization, map URLs/handles to placeholders) | Removes Reddit noise while preserving strong emotional signals like `!!!`, ALL CAPS, and emojis. |
+| Pretrained `roberta-base` (12 layers, 768 hidden, 12 heads) | Same core depth and width as BERT-base, but pretrained more thoroughly for stronger nuanced language understanding. |
+| **Cased** Byte-Level BPE tokenizer (`50,265` tokens, `max_length = 128`) | The **only cased model** here — keeps ALL-CAPS emphasis visible and represents emojis, slang, and punctuation smoothly without falling back to `<UNK>`. |
+| Mild class weighting (`balanced_pow_0.25`) + label smoothing (`0.05`) | Gently lifts rare emotions (`4.26×` ratio) and prevents overconfident predictions on ambiguous Reddit labels. |
+| Small learning rate (`2e-5`) + warmup then linear decay | Adapts pretrained representations to emotion nuances without overwriting general language knowledge. |
+| Best-epoch selection on validation Macro-F1 (over 5 epochs) | Keeps the checkpoint with the strongest balance across rare and frequent emotions. |
 
-## 2. How It Operates
+## 2. How This Type of Model Learns
 
-1. The lightly cleaned comment keeps its original capitalization and is split into byte-level BPE tokens wrapped as `<s> tokens </s>`, padded or truncated to 128 tokens.
-2. Token, position (514 entries due to padding offset), and single-type segment embeddings (768 dims) feed through 12 bidirectional Transformer encoder layers (12 attention heads each).
-3. The final hidden state of `<s>` passes through dropout (`0.1`), a `768 -> 768` `tanh` dense layer, dropout (`0.1`), and a `768 -> 28` output layer to produce 28 emotion scores.
-4. Softmax turns those scores into probabilities summing to 1, and the highest-scoring emotion is returned.
+Like BERT, RoBERTa uses **two-stage transfer learning with bidirectional self-attention** — first learning general language from unlabeled text, then fine-tuning all layers on our 28 emotions.
 
-## 3. Training Procedure
+What makes RoBERTa's learned representations stronger is **how it was pretrained**:
+- Trained on **much more text** for longer, using **dynamic masking** (masking different words every time it saw a sentence, instead of memorizing one static mask).
+- Dropped BERT's next-sentence-prediction task to focus entirely on deep contextual word prediction.
+- Learned over a **cased byte-level vocabulary**, so tone clues like capitalization and informal internet symbols became part of its native representation.
 
-- **Data:** Fine-tuned end-to-end on the 36,308 training comments (`seed = 42`, shuffled every epoch) with a newly initialized two-layer classification head.
+During fine-tuning here, a fresh emotion head guides those rich representations to separate closely related emotions (like `annoyance` vs. `anger`, or `fear` vs. `nervousness`).
+
+## 3. How It Operates
+
+1. The lightly cleaned comment keeps its original capitalization, is split into byte-level BPE tokens, and is wrapped with `<s>` and `</s>`, padded or truncated to 128 tokens.
+2. Embeddings feed into 12 stacked bidirectional Transformer layers (12 attention heads each), allowing every token to attend to the entire comment.
+3. The final hidden state of the leading `<s>` token passes through dropout, a `tanh` dense layer, dropout again, and a linear classifier producing 28 emotion scores.
+4. Softmax converts those scores into probabilities summing to 1, and the highest-scoring emotion wins.
+
+## 4. Training Procedure
+
+- **Data:** Fine-tuned end-to-end on the 36,308 training comments with a randomly initialized two-layer classification head.
 - **Objective:** `balanced_pow_0.25`-weighted cross-entropy with `0.05` label smoothing.
-- **Optimizer & schedule:** `AdamW` (`lr = 2e-5`, `weight_decay = 0.01` except `bias`/`LayerNorm.weight`), `batch_size = 32` train / `64` val (~1,135 steps/epoch), linear warmup for `10%` of total steps then linear decay to 0, gradient norm clipped at `1.0`, CUDA mixed precision (saved as `float32`).
-- **Selection:** Trained for all **`5` epochs** (no early stopping). Best validation Macro-F1 was **Epoch 5 (`0.5183`)**, which was saved.
+- **Optimization:** `AdamW` (`lr = 2e-5`, light weight decay `0.01`), batch size `32`, linear warmup over the first `10%` of steps followed by linear decay to zero, with gradient clipping for stability.
+- **Selection & runtime:** Trained for `5` full epochs and evaluated on the 4,548 validation rows after each epoch. Validation Macro-F1 peaked at **Epoch 5 (`0.5183`)**, which was kept. Total training time: **`742.06 s`** (~12.4 min) on GPU.
 
 | Epoch | 1 | 2 | 3 | 4 | 5 (kept) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Train Loss | `2.2992` | `1.6668` | `1.4881` | `1.3562` | `1.2551` |
 | Val Macro F1 | `0.4711` | `0.5015` | `0.5090` | `0.5089` | **`0.5183`** |
 
-- **Runtime:** **`742.06 s`** (~12.4 min) on **`GPU (NVIDIA L4)`**.
-
-## 4. Evaluation Results
+## 5. Evaluation Results
 
 Tested on the 4,590 single-label test comments (`artifacts/roberta/metrics.json`):
 
